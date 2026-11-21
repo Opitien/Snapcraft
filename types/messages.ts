@@ -15,7 +15,11 @@ export type ExtensionMessageType =
   | 'FULL_PAGE_COMPLETE'
   | 'SAVE_SCREENSHOT_AND_OPEN'
   | 'OPEN_EDITOR'
-  | 'GET_PAGE_INFO';
+  | 'GET_PAGE_INFO'
+  | 'COUNTDOWN'
+  | 'GET_SENSITIVE_RECTS'
+  | 'COPY_IMAGE'
+  | 'SHOW_TOAST';
 
 export interface BaseMessage<T extends ExtensionMessageType = ExtensionMessageType, P = unknown> {
   type: T;
@@ -119,4 +123,8 @@ export type ExtensionMessage =
   | FullPageRecordSliceMessage
   | FullPageCompleteMessage
   | SaveScreenshotAndOpenMessage
-  | OpenEditorMessage;
+  | OpenEditorMessage
+  | BaseMessage<'COUNTDOWN', { seconds: number }>
+  | BaseMessage<'GET_SENSITIVE_RECTS'>
+  | BaseMessage<'COPY_IMAGE', { dataUrl: string }>
+  | BaseMessage<'SHOW_TOAST', { text: string; kind?: 'ok' | 'error' }>;

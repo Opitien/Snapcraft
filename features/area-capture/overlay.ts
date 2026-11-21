@@ -266,7 +266,7 @@ export class AreaSelector {
     }
 
     // Clicked inside existing selection box to move it
-    if (this.selectionBox && target === this.selectionBox && this.currentRect.width > 10) {
+    if (this.selectionBox && target === this.selectionBox && this.currentRect.width > 0) {
       e.preventDefault();
       e.stopPropagation();
       this.isMoving = true;
@@ -313,18 +313,18 @@ export class AreaSelector {
       let { x, y, width, height } = this.initialRect;
 
       if (this.activeHandle.includes('e')) {
-        width = Math.max(4, this.initialRect.width + dx);
+        width = Math.max(2, this.initialRect.width + dx);
       }
       if (this.activeHandle.includes('s')) {
-        height = Math.max(4, this.initialRect.height + dy);
+        height = Math.max(2, this.initialRect.height + dy);
       }
       if (this.activeHandle.includes('w')) {
-        const newWidth = Math.max(4, this.initialRect.width - dx);
+        const newWidth = Math.max(2, this.initialRect.width - dx);
         x = this.initialRect.x + (this.initialRect.width - newWidth);
         width = newWidth;
       }
       if (this.activeHandle.includes('n')) {
-        const newHeight = Math.max(4, this.initialRect.height - dy);
+        const newHeight = Math.max(2, this.initialRect.height - dy);
         y = this.initialRect.y + (this.initialRect.height - newHeight);
         height = newHeight;
       }
@@ -370,7 +370,7 @@ export class AreaSelector {
     }
 
     const rect = el.getBoundingClientRect();
-    if (rect.width > 2 && rect.height > 2 && rect.width < window.innerWidth && rect.height < window.innerHeight) {
+    if (rect.width >= 1 && rect.height >= 1 && rect.width < window.innerWidth && rect.height < window.innerHeight) {
       this.hoveredElementRect = rect;
       if (this.hoverHighlighter && this.hoverBadge) {
         this.hoverHighlighter.style.display = 'block';
@@ -423,7 +423,7 @@ export class AreaSelector {
       e.preventDefault();
       this.cancel();
     } else if (e.key === 'Enter') {
-      if (this.currentRect.width >= 4 && this.currentRect.height >= 4) {
+      if (this.currentRect.width >= 1 && this.currentRect.height >= 1) {
         e.preventDefault();
         this.confirm();
       }
@@ -435,7 +435,7 @@ export class AreaSelector {
 
     const { x, y, width, height } = this.currentRect;
 
-    if (width >= 4 && height >= 4) {
+    if (width >= 1 && height >= 1) {
       this.selectionBox.style.display = 'block';
       this.selectionBox.style.left = `${x}px`;
       this.selectionBox.style.top = `${y}px`;
@@ -479,7 +479,7 @@ export class AreaSelector {
 
   public confirm() {
     const { width, height } = this.currentRect;
-    if (width < 4 || height < 4) {
+    if (width < 1 || height < 1) {
       this.cancel();
       return;
     }

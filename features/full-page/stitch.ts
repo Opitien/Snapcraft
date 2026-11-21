@@ -9,120 +9,230 @@ export interface SliceData {
 const MAX_CANVAS_DIMENSION = 32767;
 const MAX_CANVAS_AREA = 268435456; // 16384 * 16384
 
-/**
- * Load image from dataUrl asynchronously
- */
-function loadImage(dataUrl: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Failed to load image slice'));
-    img.src = dataUrl;
-  });
+type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
+type AnyCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+interface Source {
+  img: CanvasImageSource;
+  w: number;
+  h: number;
+}
+
+const hasDom = () => typeof document !== 'undefined' && typeof Image !== 'undefined';
+
+function makeCanvas(w: number, h: number): AnyCanvas {
+  if (hasDom()) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+  return new OffscreenCanvas(w, h);
+}
+
+async function loadSource(dataUrl: string): Promise<Source> {
+  if (hasDom()) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve({ img, w: img.naturalWidth, h: img.naturalHeight });
+      img.onerror = () => reject(new Error('Failed to load image slice'));
+      img.src = dataUrl;
+    });
+  }
+  const blob = await (await fetch(dataUrl)).blob();
+  const bmp = await createImageBitmap(blob);
+  return { img: bmp, w: bmp.width, h: bmp.height };
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(bin);
+}
+
+export async function canvasToBlob(c: AnyCanvas, type = 'image/png', quality = 0.92): Promise<Blob> {
+  if ('convertToBlob' in c) return c.convertToBlob({ type, quality });
+  return new Promise((resolve, reject) =>
+    (c as HTMLCanvasElement).toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Image is too large to encode'))),
+      type,
+      quality
+    )
+  );
+}
+
+export async function canvasToDataUrl(c: AnyCanvas): Promise<string> {
+  const blob = await canvasToBlob(c, 'image/png');
+  return `data:image/png;base64,${bytesToBase64(new Uint8Array(await blob.arrayBuffer()))}`;
+}
+
+/** Crop a rectangle (in image pixels) out of a data URL. Works in pages and in the service worker. */
+export async function cropImageDataUrl(
+  dataUrl: string,
+  rect: { x: number; y: number; width: number; height: number }
+): Promise<string> {
+  const src = await loadSource(dataUrl);
+  const sx = Math.max(0, Math.min(src.w - 1, Math.round(rect.x)));
+  const sy = Math.max(0, Math.min(src.h - 1, Math.round(rect.y)));
+  const sw = Math.max(1, Math.min(src.w - sx, Math.round(rect.width)));
+  const sh = Math.max(1, Math.min(src.h - sy, Math.round(rect.height)));
+  const c = makeCanvas(sw, sh);
+  (c.getContext('2d') as AnyCtx).drawImage(src.img, sx, sy, sw, sh, 0, 0, sw, sh);
+  return canvasToDataUrl(c);
+}
+
+interface Layout {
+  scaleX: number;
+  scaleY: number;
+  physW: number;
+  physH: number;
+  downscale: number;
+  first: Source;
+}
+
+async function computeLayout(
+  slices: Array<SliceData | SliceItem>,
+  pageDim: PageDimensions | PageDimensionsData
+): Promise<Layout> {
+  const first = await loadSource(slices[0].dataUrl);
+  const scaleX = first.w / pageDim.viewportWidth;
+  const scaleY = first.h / pageDim.viewportHeight;
+  const physW = first.w;
+  const physH = Math.round(pageDim.totalHeight * scaleY);
+
+  let downscale = 1;
+  if (physH > MAX_CANVAS_DIMENSION) downscale = MAX_CANVAS_DIMENSION / physH;
+  if (physW * downscale * physH * downscale > MAX_CANVAS_AREA) {
+    downscale = Math.min(downscale, Math.sqrt(MAX_CANVAS_AREA / (physW * physH)));
+  }
+  return { scaleX, scaleY, physW, physH, downscale, first };
+}
+
+/** Is this page too tall to fit on a single canvas at full resolution? */
+export async function isOversized(
+  slices: Array<SliceData | SliceItem>,
+  pageDim: PageDimensions | PageDimensionsData
+): Promise<boolean> {
+  if (slices.length < 2) return false;
+  return (await computeLayout(slices, pageDim)).downscale < 1;
+}
+
+/** Draw the horizontal band [bandTop, bandTop+bandH) (in output pixels) of the stitched page */
+async function renderBand(
+  slices: Array<SliceData | SliceItem>,
+  layout: Layout,
+  bandTop: number,
+  bandH: number,
+  outW: number,
+  downscale: number
+): Promise<AnyCanvas> {
+  const canvas = makeCanvas(outW, bandH);
+  const ctx = canvas.getContext('2d') as AnyCtx;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  const { scaleY } = layout;
+
+  for (let i = 0; i < slices.length; i++) {
+    const slice = slices[i];
+    const isLast = 'step' in slice ? slice.step.isLast : slice.isLast;
+    const y = 'step' in slice ? slice.step.y : slice.y;
+    const overlapY = 'step' in slice ? slice.step.overlapY : slice.overlapY;
+
+    // Work out where this slice lands before loading it, and skip it if it is outside the band
+    const lastOverlap = isLast && overlapY > 0;
+    const srcOffsetY = lastOverlap ? Math.round(overlapY * scaleY) : 0;
+    const destTop = Math.round((lastOverlap ? y + overlapY : y) * scaleY * downscale);
+    const approxH = Math.round((layout.first.h - srcOffsetY) * downscale);
+    if (destTop + approxH + 2 < bandTop || destTop > bandTop + bandH) continue;
+
+    const src = i === 0 ? layout.first : await loadSource(slice.dataUrl);
+    const srcH = src.h - srcOffsetY;
+    if (srcH <= 0) continue;
+
+    ctx.drawImage(src.img, 0, srcOffsetY, src.w, srcH, 0, destTop - bandTop, outW, Math.round(srcH * downscale));
+  }
+  return canvas;
 }
 
 /**
- * Stitch multiple captured viewport slices into a single continuous full-page screenshot
+ * Stitch captured viewport slices into one continuous screenshot (PNG data URL).
+ * Pages taller than a canvas can hold are downscaled to fit.
  */
 export async function stitchSlices(
   slices: Array<SliceData | SliceItem>,
   pageDim: PageDimensions | PageDimensionsData
 ): Promise<string> {
-  if (slices.length === 0) {
-    throw new Error('No image slices provided for stitching');
+  if (slices.length === 0) throw new Error('No image slices provided for stitching');
+  if (slices.length === 1) return slices[0].dataUrl;
+
+  const layout = await computeLayout(slices, pageDim);
+  const w = Math.floor(layout.physW * layout.downscale);
+  const h = Math.floor(layout.physH * layout.downscale);
+  const canvas = await renderBand(slices, layout, 0, h, w, layout.downscale);
+  const url = await canvasToDataUrl(canvas);
+  if (url.length < 64) throw new Error('Stitched image is too large for this browser');
+  return url;
+}
+
+/**
+ * Stitch at FULL resolution as several vertical parts (each at most maxPartHeight px tall), encoded as JPEG.
+ * Used for PDF export of very tall pages.
+ */
+export async function stitchPartsAsJpeg(
+  slices: Array<SliceData | SliceItem>,
+  pageDim: PageDimensions | PageDimensionsData,
+  maxPartHeight = 6000,
+  quality = 0.9
+): Promise<Array<{ bytes: Uint8Array; width: number; height: number }>> {
+  const layout = await computeLayout(slices, pageDim);
+  const parts: Array<{ bytes: Uint8Array; width: number; height: number }> = [];
+  for (let top = 0; top < layout.physH; top += maxPartHeight) {
+    const h = Math.min(maxPartHeight, layout.physH - top);
+    const canvas = await renderBand(slices, layout, top, h, layout.physW, 1);
+    // JPEG has no alpha: paint white behind it
+    const flat = makeCanvas(layout.physW, h);
+    const fctx = flat.getContext('2d') as AnyCtx;
+    fctx.fillStyle = '#ffffff';
+    fctx.fillRect(0, 0, layout.physW, h);
+    fctx.drawImage(canvas as CanvasImageSource, 0, 0);
+    const blob = await canvasToBlob(flat, 'image/jpeg', quality);
+    parts.push({ bytes: new Uint8Array(await blob.arrayBuffer()), width: layout.physW, height: h });
   }
+  return parts;
+}
 
-  // If single slice, return immediately
-  if (slices.length === 1) {
-    return slices[0].dataUrl;
+/** Crop a screenshot of the whole window down to a CSS-pixel rectangle (used for inner scroll containers) */
+export async function cropToClip(
+  dataUrl: string,
+  clip: { x: number; y: number; width: number; height: number; windowWidth: number; windowHeight: number }
+): Promise<string> {
+  const src = await loadSource(dataUrl);
+  const sx = src.w / clip.windowWidth;
+  const sy = src.h / clip.windowHeight;
+  const x = Math.max(0, Math.round(clip.x * sx));
+  const y = Math.max(0, Math.round(clip.y * sy));
+  const w = Math.max(1, Math.min(src.w - x, Math.round(clip.width * sx)));
+  const h = Math.max(1, Math.min(src.h - y, Math.round(clip.height * sy)));
+  const c = makeCanvas(w, h);
+  (c.getContext('2d') as AnyCtx).drawImage(src.img, x, y, w, h, 0, 0, w, h);
+  return canvasToDataUrl(c);
+}
+
+/** Re-encode a data URL as JPEG/WebP (or PNG) */
+export async function reencodeDataUrl(dataUrl: string, mime: string, quality = 0.92): Promise<Blob> {
+  const src = await loadSource(dataUrl);
+  const c = makeCanvas(src.w, src.h);
+  const ctx = c.getContext('2d') as AnyCtx;
+  if (mime === 'image/jpeg') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, src.w, src.h);
   }
+  ctx.drawImage(src.img, 0, 0);
+  return canvasToBlob(c, mime, quality);
+}
 
-  // Load first image to determine device pixel scale
-  const firstImg = await loadImage(slices[0].dataUrl);
-  const scaleX = firstImg.naturalWidth / pageDim.viewportWidth;
-  const scaleY = firstImg.naturalHeight / pageDim.viewportHeight;
-
-  let physicalWidth = firstImg.naturalWidth;
-  let physicalHeight = Math.round(pageDim.totalHeight * scaleY);
-
-  // Handle canvas limits safely
-  let downscale = 1;
-  if (physicalHeight > MAX_CANVAS_DIMENSION) {
-    downscale = MAX_CANVAS_DIMENSION / physicalHeight;
-  }
-  if (physicalWidth * downscale * physicalHeight * downscale > MAX_CANVAS_AREA) {
-    downscale = Math.min(downscale, Math.sqrt(MAX_CANVAS_AREA / (physicalWidth * physicalHeight)));
-  }
-
-  const finalWidth = Math.floor(physicalWidth * downscale);
-  const finalHeight = Math.floor(physicalHeight * downscale);
-
-  const canvas = document.createElement('canvas');
-  canvas.width = finalWidth;
-  canvas.height = finalHeight;
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Failed to create 2D canvas context for stitching');
-  }
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-
-  // Stitch each slice onto the canvas
-  for (let i = 0; i < slices.length; i++) {
-    const slice = slices[i];
-    const img = i === 0 ? firstImg : await loadImage(slice.dataUrl);
-
-    // Support both SliceData and SliceItem structures
-    const isLast = 'step' in slice ? slice.step.isLast : slice.isLast;
-    const y = 'step' in slice ? slice.step.y : slice.y;
-    const overlapY = 'step' in slice ? slice.step.overlapY : slice.overlapY;
-
-    if (isLast && overlapY > 0) {
-      // Overlapping last slice: only draw bottom section
-      const sourceOffsetY = Math.round(overlapY * scaleY);
-      const sourceHeight = img.naturalHeight - sourceOffsetY;
-
-      const destX = 0;
-      const destY = Math.round((y + overlapY) * scaleY * downscale);
-      const destW = finalWidth;
-      const destH = Math.round(sourceHeight * downscale);
-
-      if (sourceHeight > 0) {
-        ctx.drawImage(
-          img,
-          0,
-          sourceOffsetY,
-          img.naturalWidth,
-          sourceHeight,
-          destX,
-          destY,
-          destW,
-          destH
-        );
-      }
-    } else {
-      // Normal slice
-      const destX = 0;
-      const destY = Math.round(y * scaleY * downscale);
-      const destW = finalWidth;
-      const destH = Math.round(img.naturalHeight * downscale);
-
-      ctx.drawImage(
-        img,
-        0,
-        0,
-        img.naturalWidth,
-        img.naturalHeight,
-        destX,
-        destY,
-        destW,
-        destH
-      );
-    }
-  }
-
-  return canvas.toDataURL('image/png');
+export async function blobToDataUrl(blob: Blob): Promise<string> {
+  return `data:${blob.type || 'application/octet-stream'};base64,${bytesToBase64(new Uint8Array(await blob.arrayBuffer()))}`;
 }

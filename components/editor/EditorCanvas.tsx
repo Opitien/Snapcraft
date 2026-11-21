@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { ToolType, ScreenshotEditorEngine } from '../../features/editor/canvas-engine';
+import { ToolType, BlurMode, ScreenshotEditorEngine } from '../../features/editor/canvas-engine';
 import { SliceItem, PageDimensionsData } from '../../types/screenshot';
 import { Check, X, Loader2 } from 'lucide-react';
+import { BeautifyOptions, backgroundCss, styleScale, FRAME_HEIGHT } from '../../features/editor/beautify';
 
 interface EditorCanvasProps {
   dataUrl?: string;
@@ -19,6 +20,9 @@ interface EditorCanvasProps {
   onCancelCrop: () => void;
   isCropping: boolean;
   onStitchComplete?: (stitchedDataUrl: string) => void;
+  beautify: BeautifyOptions;
+  frameLabel?: string;
+  blurMode: BlurMode;
 }
 
 interface InlineTextState {
@@ -45,7 +49,10 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
   onApplyCrop,
   onCancelCrop,
   isCropping,
-  onStitchComplete
+  onStitchComplete,
+  beautify,
+  frameLabel,
+  blurMode
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const baseCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -138,7 +145,8 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
     engineRef.current.strokeWidth = strokeWidth;
     engineRef.current.fontSize = fontSize;
     engineRef.current.zoom = zoom;
-  }, [activeTool, color, strokeWidth, fontSize, zoom]);
+    engineRef.current.blurMode = blurMode;
+  }, [activeTool, color, strokeWidth, fontSize, zoom, blurMode]);
 
   // Commit inline text onto canvas
   const handleCommitText = () => {
@@ -168,6 +176,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
       case 'blur':
       case 'callout':
         return 'crosshair';
+      case 'spotlight': return 'crosshair';
       case 'text': return 'text';
       default: return 'default';
     }
@@ -176,19 +185,58 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="flex-1 overflow-auto bg-slate-950 flex items-center justify-center p-6 select-none relative"
+      className="flex-1 overflow-auto bg-slate-100 flex p-6 select-none relative"
     >
       {stitching && (
-        <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-md z-30 flex flex-col items-center justify-center text-white">
+        <div className="absolute inset-0 bg-white/85 backdrop-blur-md z-30 flex flex-col items-center justify-center text-slate-900">
           <Loader2 className="w-9 h-9 animate-spin text-blue-500 mb-3" />
           <p className="text-sm font-semibold">Stitching Full-Page Screenshot...</p>
-          <p className="text-xs text-slate-400 mt-1">Combining captured sections seamlessly</p>
+          <p className="text-xs text-slate-500 mt-1">Combining captured sections seamlessly</p>
         </div>
       )}
 
-      {naturalDims.width > 0 && (
+      {(
         <div
-          className="relative bg-white shadow-2xl rounded-lg overflow-visible border border-slate-700/80 shrink-0 transition-[width,height] duration-75"
+          className="m-auto shrink-0"
+          style={{
+            display: naturalDims.width > 0 ? 'block' : 'none',
+            padding: beautify.enabled ? `${beautify.padding * styleScale(naturalDims.width) * zoom}px` : 0,
+            background: beautify.enabled ? backgroundCss(beautify.background) : undefined
+          }}
+        >
+        <div
+          className={beautify.enabled ? 'bg-white' : 'bg-white shadow-xl rounded-sm border border-slate-300'}
+          style={{
+            borderRadius: beautify.enabled ? `${beautify.radius * styleScale(naturalDims.width) * zoom}px` : undefined,
+            boxShadow:
+              beautify.enabled && beautify.shadow
+                ? `0 ${14 * zoom}px ${40 * zoom}px rgba(15,23,42,0.35)`
+                : undefined,
+            overflow: beautify.enabled ? 'hidden' : 'visible'
+          }}
+        >
+          {beautify.enabled && beautify.frame && (
+            <div
+              className="flex items-center bg-slate-100 border-b border-slate-200"
+              style={{ height: `${FRAME_HEIGHT * styleScale(naturalDims.width) * zoom}px`, paddingLeft: `${14 * styleScale(naturalDims.width) * zoom}px` }}
+            >
+              {['#ef4444', '#f59e0b', '#22c55e'].map((c) => (
+                <span
+                  key={c}
+                  className="rounded-full inline-block"
+                  style={{ background: c, width: `${12 * styleScale(naturalDims.width) * zoom}px`, height: `${12 * styleScale(naturalDims.width) * zoom}px`, marginRight: `${8 * styleScale(naturalDims.width) * zoom}px` }}
+                />
+              ))}
+              <span
+                className="ml-3 bg-white rounded-md text-slate-500 truncate px-2"
+                style={{ fontSize: `${Math.max(8, 12 * styleScale(naturalDims.width) * zoom)}px`, lineHeight: 1.8, maxWidth: '70%' }}
+              >
+                {frameLabel}
+              </span>
+            </div>
+          )}
+        <div
+          className="relative"
           style={{
             width: `${Math.round(naturalDims.width * zoom)}px`,
             height: `${Math.round(naturalDims.height * zoom)}px`,
@@ -212,7 +260,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
           {/* Floating On-Canvas Crop Action Pill */}
           {isCropping && engineRef.current?.cropRect && (
             <div
-              className="absolute z-20 flex items-center space-x-1.5 bg-slate-900 text-white px-2.5 py-1.5 rounded-lg shadow-xl border border-slate-700 text-xs font-semibold"
+              className="absolute z-20 flex items-center space-x-1.5 bg-white text-slate-900 px-2.5 py-1.5 rounded-lg shadow-xl border border-slate-300 text-xs font-semibold"
               style={{
                 left: `${Math.min(
                   naturalDims.width * zoom - 160,
@@ -230,7 +278,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
               </button>
               <button
                 onClick={onCancelCrop}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-2.5 py-1 rounded flex items-center space-x-1"
+                className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1 rounded flex items-center space-x-1"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>Cancel</span>
@@ -258,7 +306,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
                 }}
                 onBlur={handleCommitText}
                 placeholder="Type annotation and press Enter..."
-                className="bg-slate-900/90 text-white font-bold border-2 border-blue-500 rounded px-2 py-1 outline-none shadow-lg min-w-[200px]"
+                className="bg-white/95 font-bold border-2 border-blue-500 rounded px-2 py-1 outline-none shadow-lg min-w-[200px]"
                 style={{
                   color: inlineText.color,
                   fontSize: `${Math.max(12, Math.round(inlineText.fontSize * zoom))}px`
@@ -266,6 +314,8 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
               />
             </div>
           )}
+        </div>
+        </div>
         </div>
       )}
     </div>

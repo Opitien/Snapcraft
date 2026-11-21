@@ -6,19 +6,27 @@ import { Footer } from '../../components/popup/Footer';
 import { CaptureMode, ScreenshotItem } from '../../types/screenshot';
 import { getRecentScreenshots, deleteScreenshot } from '../../services/db';
 import { isRestrictedUrl } from '../../features/visible-capture/capture';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, Timer } from 'lucide-react';
+import { getSettings, saveSettings } from '../../services/storage';
 
 export const App: React.FC = () => {
   const [recentItems, setRecentItems] = useState<ScreenshotItem[]>([]);
   const [loadingMode, setLoadingMode] = useState<CaptureMode | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isRestricted, setIsRestricted] = useState(false);
+  const [delay, setDelay] = useState(0);
 
   // Load recent captures and active tab state on mount
   useEffect(() => {
     loadRecent();
     checkActiveTab();
+    getSettings().then((s) => setDelay(s.captureDelay || 0));
   }, []);
+
+  const handleDelayChange = async (seconds: number) => {
+    setDelay(seconds);
+    await saveSettings({ captureDelay: seconds });
+  };
 
   const loadRecent = async () => {
     try {
@@ -140,6 +148,28 @@ export const App: React.FC = () => {
           loadingMode={loadingMode}
           disabled={isRestricted}
         />
+
+        <div className="px-4 pb-2 -mt-1 flex items-center justify-between text-[11px] text-slate-500">
+          <span className="flex items-center space-x-1">
+            <Timer className="w-3.5 h-3.5" />
+            <span>Delay (visible &amp; full page)</span>
+          </span>
+          <div className="flex items-center space-x-1">
+            {[0, 3, 5].map((s) => (
+              <button
+                key={s}
+                onClick={() => handleDelayChange(s)}
+                className={`px-2 py-0.5 rounded-md border font-semibold transition-colors ${
+                  delay === s
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {s === 0 ? 'Off' : `${s}s`}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <RecentCaptures
           items={recentItems}

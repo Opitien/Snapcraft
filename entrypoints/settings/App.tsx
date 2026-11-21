@@ -13,7 +13,7 @@ import {
 import { ExtensionSettings, DEFAULT_SETTINGS, ScreenshotItem } from '../../types/screenshot';
 import { getSettings, saveSettings } from '../../services/storage';
 import { getRecentScreenshots, deleteScreenshot, clearAllScreenshots } from '../../services/db';
-import { downloadScreenshot } from '../../services/downloads';
+import { downloadScreenshot, getItemImage } from '../../services/downloads';
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'settings' | 'history'>('settings');
@@ -63,7 +63,7 @@ export const App: React.FC = () => {
   const handleDownloadItem = async (item: ScreenshotItem) => {
     const cleanHost = item.hostname.replace(/[^a-zA-Z0-9]/g, '_') || 'screenshot';
     const filename = `${cleanHost}-${new Date(item.timestamp).toISOString().slice(0, 10)}.png`;
-    await downloadScreenshot(item.dataUrl, filename);
+    try { await downloadScreenshot(await getItemImage(item), filename); } catch (err: any) { alert(err?.message || 'Download failed'); }
   };
 
   const handleOpenEditor = (id: string) => {
@@ -176,12 +176,86 @@ export const App: React.FC = () => {
                   </div>
                   <select
                     value={settings.imageFormat}
-                    onChange={(e) => handleUpdateSetting('imageFormat', e.target.value as 'png' | 'jpeg')}
+                    onChange={(e) => handleUpdateSetting('imageFormat', e.target.value as 'png' | 'jpeg' | 'webp')}
                     className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 font-medium outline-none focus:border-blue-500"
                   >
                     <option value="png">PNG (Lossless)</option>
                     <option value="jpeg">JPEG (Compressed)</option>
+                    <option value="webp">WebP (Small, modern)</option>
                   </select>
+                </div>
+
+                <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800">JPEG / WebP Quality</div>
+                    <div className="text-[11px] text-slate-500">Lower = smaller files. Used for JPEG, WebP and PDF.</div>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <input
+                      type="range" min={0.4} max={1} step={0.02}
+                      value={settings.jpegQuality}
+                      onChange={(e) => handleUpdateSetting('jpegQuality', Number(e.target.value))}
+                    />
+                    <span className="text-xs font-mono text-slate-600 w-9 text-right">{Math.round(settings.jpegQuality * 100)}%</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800">Capture Delay</div>
+                    <div className="text-[11px] text-slate-500">Countdown before Visible and Full Page captures, so you can open menus or hover states.</div>
+                  </div>
+                  <select
+                    value={settings.captureDelay}
+                    onChange={(e) => handleUpdateSetting('captureDelay', Number(e.target.value))}
+                    className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 font-medium outline-none focus:border-blue-500"
+                  >
+                    <option value={0}>Off</option>
+                    <option value={3}>3 seconds</option>
+                    <option value={5}>5 seconds</option>
+                    <option value={10}>10 seconds</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800">Save a File Automatically</div>
+                    <div className="text-[11px] text-slate-500">Download every capture to your Downloads folder right away.</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.autoDownload}
+                    onChange={(e) => handleUpdateSetting('autoDownload', e.target.checked)}
+                    className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800">Downloads Subfolder</div>
+                    <div className="text-[11px] text-slate-500">Optional, e.g. "Screenshots" saves to Downloads/Screenshots.</div>
+                  </div>
+                  <input
+                    type="text"
+                    defaultValue={settings.downloadSubfolder}
+                    onBlur={(e) => handleUpdateSetting('downloadSubfolder', e.target.value)}
+                    placeholder="(none)"
+                    className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 w-44 outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-4 border-t border-slate-100">
+                  <div>
+                    <div className="text-xs font-medium text-slate-800">File Name Template</div>
+                    <div className="text-[11px] text-slate-500">Tokens: {'{host} {title} {date} {time} {mode}'}</div>
+                  </div>
+                  <input
+                    type="text"
+                    defaultValue={settings.filenameTemplate}
+                    onBlur={(e) => handleUpdateSetting('filenameTemplate', e.target.value)}
+                    placeholder="{host}-{date}-{time}"
+                    className="text-xs font-mono border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 w-44 outline-none focus:border-blue-500"
+                  />
                 </div>
               </div>
             </div>
@@ -225,6 +299,15 @@ export const App: React.FC = () => {
                   <kbd className="font-mono bg-white border border-slate-200 px-2 py-1 rounded text-xs font-semibold text-slate-800 shadow-2xs">
                     Alt + Shift + A
                   </kbd>
+                </div>
+
+                <div className="pt-2 flex justify-end">
+                  <button
+                    onClick={() => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })}
+                    className="text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline flex items-center space-x-1"
+                  >
+                    <span>Customize shortcut keys in Chrome ↗</span>
+                  </button>
                 </div>
               </div>
             </div>

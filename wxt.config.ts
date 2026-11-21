@@ -26,7 +26,11 @@ export default defineConfig({
       'activeTab',
       'scripting',
       'storage',
-      'downloads'
+      'downloads',
+      'clipboardWrite'
+    ],
+    host_permissions: [
+      '<all_urls>'
     ],
     commands: {
       'visible-capture': {

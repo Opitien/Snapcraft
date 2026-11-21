@@ -16,12 +16,78 @@ export class ScrollCaptureController {
   private hiddenFixedElements: Array<{ el: HTMLElement; origVisibility: string; origOpacity: string }> = [];
   private progressWidget: HTMLDivElement | null = null;
   private isCancelled = false;
+  private target: HTMLElement | null = null;
+  private targetOriginalScrollTop = 0;
   private onCancelCallback: (() => void) | null = null;
 
   /**
    * Measure full page dimensions accurately
    */
+  /**
+   * Find an inner scrolling panel when the page itself barely scrolls
+   * (web apps like mail clients and dashboards). Returns null for normal pages.
+   */
+  public static findScrollableContainer(): HTMLElement | null {
+    const doc = document.documentElement;
+    const pageOverflow = Math.max(doc.scrollHeight, document.body?.scrollHeight || 0) - window.innerHeight;
+    if (pageOverflow > 80) return null;
+
+    let best: HTMLElement | null = null;
+    let bestOverflow = 120; // must hide at least this much content
+    const all = document.body ? document.body.querySelectorAll<HTMLElement>('*') : [];
+    for (const el of Array.from(all)) {
+      if (el.scrollHeight - el.clientHeight <= bestOverflow) continue;
+      const style = window.getComputedStyle(el);
+      if (style.overflowY !== 'auto' && style.overflowY !== 'scroll' && style.overflowY !== 'overlay') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < window.innerWidth * 0.3 || r.height < window.innerHeight * 0.3) continue;
+      if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+      best = el;
+      bestOverflow = el.scrollHeight - el.clientHeight;
+    }
+    return best;
+  }
+
+  /** Capture an inner scroll container instead of the whole page */
+  public setTarget(el: HTMLElement | null) {
+    this.target = el;
+    this.targetOriginalScrollTop = el ? el.scrollTop : 0;
+  }
+
+  public get hasTarget(): boolean {
+    return !!this.target;
+  }
+
+  /** Visible rectangle of the container (CSS px, viewport coordinates), clamped to the window */
+  public getClip(): { x: number; y: number; width: number; height: number; windowWidth: number; windowHeight: number } | null {
+    if (!this.target) return null;
+    const r = this.target.getBoundingClientRect();
+    const x = Math.max(0, r.left + this.target.clientLeft);
+    const y = Math.max(0, r.top + this.target.clientTop);
+    const right = Math.min(window.innerWidth, r.left + this.target.clientLeft + this.target.clientWidth);
+    const bottom = Math.min(window.innerHeight, r.top + this.target.clientTop + this.target.clientHeight);
+    return {
+      x,
+      y,
+      width: Math.max(1, right - x),
+      height: Math.max(1, bottom - y),
+      windowWidth: window.innerWidth,
+      windowHeight: window.innerHeight
+    };
+  }
+
   public getPageDimensions(): PageDimensions {
+    if (this.target) {
+      this.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const clip = this.getClip()!;
+      return {
+        totalWidth: clip.width,
+        totalHeight: Math.max(this.target.scrollHeight, clip.height),
+        viewportWidth: clip.width,
+        viewportHeight: clip.height,
+        devicePixelRatio: window.devicePixelRatio || 1
+      };
+    }
     const doc = document.documentElement;
     const body = document.body;
 
@@ -154,7 +220,7 @@ export class ScrollCaptureController {
     let stepIndex = 0;
 
     // To prevent infinite captures on extreme pages, cap at 30 slices (~30,000px)
-    const MAX_STEPS = 30;
+    const MAX_STEPS = 100;
 
     while (currentY < totalHeight && stepIndex < MAX_STEPS) {
       const isLast = (currentY + viewportHeight >= totalHeight) || (stepIndex === MAX_STEPS - 1);
@@ -182,17 +248,21 @@ export class ScrollCaptureController {
   /**
    * Scroll to specified Y offset and wait for content/lazy images to render
    */
-  public async scrollToPosition(y: number, waitMs = 350): Promise<void> {
+  public async scrollToPosition(y: number, waitMs = 550): Promise<void> {
     if (this.isCancelled) throw new Error('Capture cancelled by user');
 
-    window.scrollTo({
-      left: 0,
-      top: y,
-      behavior: 'instant' as ScrollBehavior
-    });
+    if (this.target) {
+      this.target.scrollTop = y;
+    } else {
+      window.scrollTo({
+        left: 0,
+        top: y,
+        behavior: 'instant' as ScrollBehavior
+      });
 
-    if (document.scrollingElement) {
-      document.scrollingElement.scrollTop = y;
+      if (document.scrollingElement) {
+        document.scrollingElement.scrollTop = y;
+      }
     }
 
     // Wait for DOM repaint and lazy image loaders
@@ -272,6 +342,15 @@ export class ScrollCaptureController {
   }
 
   /**
+   * Show/hide the progress widget (hidden while a slice is being captured)
+   */
+  public setWidgetVisible(visible: boolean) {
+    if (this.progressWidget) {
+      this.progressWidget.style.visibility = visible ? 'visible' : 'hidden';
+    }
+  }
+
+  /**
    * Update progress UI on screen
    */
   public updateProgress(current: number, total: number) {
@@ -308,6 +387,10 @@ export class ScrollCaptureController {
   public cleanup() {
     this.restoreStickyAndFixedElements();
     this.removeProgressWidget();
+    if (this.target) {
+      this.target.scrollTop = this.targetOriginalScrollTop;
+      return;
+    }
     window.scrollTo({
       left: this.originalScrollX,
       top: this.originalScrollY,

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Download, ExternalLink, Image as ImageIcon, Trash2 } from 'lucide-react';
 import { ScreenshotItem } from '../../types/screenshot';
-import { downloadScreenshot } from '../../services/downloads';
+import { downloadScreenshot, getItemImage } from '../../services/downloads';
 
 interface RecentCapturesProps {
   items: ScreenshotItem[];
@@ -32,7 +32,7 @@ export const RecentCaptures: React.FC<RecentCapturesProps> = ({
     e.stopPropagation();
     const cleanHost = item.hostname.replace(/[^a-zA-Z0-9]/g, '_') || 'screenshot';
     const filename = `${cleanHost}-${new Date(item.timestamp).toISOString().slice(0, 10)}.png`;
-    await downloadScreenshot(item.dataUrl, filename);
+    try { await downloadScreenshot(await getItemImage(item), filename); } catch (err: any) { alert(err?.message || 'Download failed'); }
   };
 
   return (

@@ -43,6 +43,15 @@ export const Footer: React.FC<FooterProps> = ({ onOpenSettings, onOpenHistory })
               Alt + Shift + A
             </kbd>
           </div>
+          <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
+            <span className="text-[10px] text-slate-400">Custom shortcuts?</span>
+            <button
+              onClick={() => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })}
+              className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline flex items-center space-x-0.5"
+            >
+              <span>Change in Chrome ↗</span>
+            </button>
+          </div>
         </div>
       )}
 

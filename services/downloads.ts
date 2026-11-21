@@ -1,53 +1,65 @@
+import { stitchSlices } from '../features/full-page/stitch';
+import { ScreenshotItem } from '../types/screenshot';
+
+async function toBlob(src: Blob | string): Promise<Blob> {
+  if (typeof src !== 'string') return src;
+  const res = await fetch(src);
+  return await res.blob();
+}
+
 /**
- * Trigger file download for an image data URL
+ * Download an image (Blob or data URL) via a Blob URL: far more reliable than huge data URLs.
  */
 export async function downloadScreenshot(
-  dataUrl: string,
-  filename = `screenshot-${new Date().toISOString().replace(/[:.]/g, '-')}.png`
-): Promise<number | undefined> {
-  // If chrome.downloads API is available
-  if (typeof chrome !== 'undefined' && chrome.downloads) {
-    try {
-      const downloadId = await chrome.downloads.download({
-        url: dataUrl,
-        filename: filename,
-        saveAs: false,
-      });
-      return downloadId;
-    } catch (err) {
-      console.warn('chrome.downloads failed, falling back to anchor download:', err);
-    }
-  }
+  src: Blob | string,
+  filename = `screenshot-${new Date().toISOString().replace(/[:.]/g, '-')}.png`,
+  subfolder = ''
+): Promise<void> {
+  const blob = await toBlob(src);
+  const objectUrl = URL.createObjectURL(blob);
 
-  // Fallback to DOM anchor tag download
-  if (typeof document !== 'undefined') {
+  const anchorDownload = () => {
     const a = document.createElement('a');
-    a.href = dataUrl;
+    a.href = objectUrl;
     a.download = filename;
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+  };
+
+  try {
+    if (typeof chrome !== 'undefined' && chrome.downloads) {
+      try {
+        await chrome.downloads.download({
+          url: objectUrl,
+          filename: subfolder ? `${subfolder}/${filename}` : filename,
+          saveAs: false,
+          conflictAction: 'uniquify'
+        });
+        return;
+      } catch (err) {
+        console.warn('chrome.downloads failed, falling back to anchor download:', err);
+      }
+    }
+    anchorDownload();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
   }
 }
 
 /**
- * Copy image data URL to system clipboard
+ * Copy an image (Blob or data URL) to the system clipboard
  */
-export async function copyImageToClipboard(dataUrl: string): Promise<boolean> {
+export async function copyImageToClipboard(src: Blob | string): Promise<boolean> {
   try {
-    // Convert base64 dataUrl to Blob
-    const res = await fetch(dataUrl);
-    const blob = await res.blob();
-
-    // ClipboardItem API requires image/png
-    let pngBlob = blob;
-    if (blob.type !== 'image/png') {
-      pngBlob = await convertBlobToPng(blob);
+    let pngBlob = await toBlob(src);
+    if (pngBlob.type !== 'image/png') {
+      pngBlob = await convertBlobToPng(pngBlob);
     }
 
     if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
-      const item = new ClipboardItem({ 'image/png': pngBlob });
-      await navigator.clipboard.write([item]);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
       return true;
     }
     return false;
@@ -57,9 +69,21 @@ export async function copyImageToClipboard(dataUrl: string): Promise<boolean> {
   }
 }
 
+
+
 /**
- * Helper to convert any image blob into a PNG blob
+ * Get a downloadable image for a history item. Full-page captures are stored as
+ * slices until the editor stitches them, so stitch on demand here.
  */
+export async function getItemImage(item: ScreenshotItem): Promise<string> {
+  if (item.dataUrl) return item.dataUrl;
+  if (item.slices && item.slices.length > 0 && item.pageDim) {
+    return await stitchSlices(item.slices, item.pageDim);
+  }
+  throw new Error('This screenshot has no image data');
+}
+
+/** Convert any image blob into a PNG blob */
 function convertBlobToPng(blob: Blob): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const img = new Image();
